@@ -31,7 +31,7 @@ const current = () => location.hash.slice(1).split('/')[0] || 'overview';
 const getChat = () => location.hash.split('/')[1] || '';
 let days = 1, data, routeVersion = 0, pending = null, inRequest = false, filter = '', viewStatus='all', noticeTimer;
 let chatId='', lastMessageSignature='', availableChats=[], activeChatRows=[];
-let gpuReading, gpuRequestPending = false;
+let deviceReading, deviceRequestPending = false;
 const drafts = new Map();
 async function api(path, options) {
   const r=await fetch(path,options);
@@ -78,30 +78,39 @@ function table(rows) {
   const records=rows.map(r=>'<tr data-chat="'+r.chat_id+'"><td><a class="req-prompt" href="#chat/'+r.chat_id+'"><i>'+icon('chat')+'</i><span>'+escapeHtml(r.prompt)+'</span></a></td><td><span class="tag '+category[r.status]+'">'+niceStatus[r.status]+'</span></td><td class="num">'+seconds(r.duration)+'</td><td class="num">'+num(r.output_tokens)+'</td><td>'+escapeHtml(stamp(r.started))+'</td></tr>').join('');
   return '<div class="table-scroll"><table class="requests"><thead><tr><th>Message</th><th>Status</th><th>Response time</th><th>Output tokens</th><th>Started</th></tr></thead><tbody>'+ (records || '<tr><td colspan="5" class="empty-row">No matching requests.</td></tr>')+'</tbody></table></div>';
 }
-function gpuMeter(label, value, amount, capacity) {
+function deviceMeter(label, value, amount, capacity) {
   const meter = amount == null || !capacity ? '<div class="meter-placeholder"></div>' :
     '<meter aria-label="'+label+'" value="'+amount+'" min="0" max="'+capacity+'"></meter>';
-  return '<div class="gpu-metric"><div class="row-between"><span>'+label+'</span><strong>'+value+'</strong></div>'+meter+'</div>';
+  return '<div class="device-metric"><div class="row-between"><span>'+label+'</span><strong>'+value+'</strong></div>'+meter+'</div>';
 }
-function gpuPanel() {
-  if (gpuReading?.status !== 'available') {
-    const label = !gpuReading ? 'Checking GPU telemetry…' : gpuReading.status === 'disabled' ? 'GPU telemetry disabled' : 'GPU telemetry unavailable';
-    return '<div><h2>GPU monitor</h2><p class="sub">'+label+'</p></div>';
-  }
-  const { name, utilization, memoryUsed, memoryTotal } = gpuReading;
-  const memory = memoryUsed == null || !memoryTotal ? '—' : num(memoryUsed)+' / '+num(memoryTotal)+' MiB';
-  return '<div><h2>GPU monitor</h2><p class="gpu-name">'+escapeHtml(name)+'</p><p class="sub">Device-wide readings</p></div>'+
-    gpuMeter('GPU utilization',utilization == null?'—':utilization+'%',utilization,100)+
-    gpuMeter('VRAM usage',memory,memoryUsed,memoryTotal);
+const percent = value => value == null ? '—' : num(value)+'%';
+const temperature = value => value == null ? 'Unavailable' : num(value)+' °C';
+function devicePanel() {
+  if (!deviceReading) return '<h2>Device monitor</h2><p class="sub">Checking hardware sensors…</p>';
+  const { gpu, cpu } = deviceReading;
+  const vram = gpu?.memoryUsed == null || !gpu.memoryTotal ? '—' : num(gpu.memoryUsed)+' / '+num(gpu.memoryTotal)+' MiB';
+  const graphics = gpu?.status === 'available' ?
+    '<p class="device-name">'+escapeHtml(gpu.name)+'</p>'+
+    deviceMeter('GPU utilization',percent(gpu.utilization),gpu.utilization,100)+
+    deviceMeter('VRAM usage',vram,gpu.memoryUsed,gpu.memoryTotal)+
+    '<div class="temperature"><span>GPU temperature</span><strong>'+temperature(gpu.temperatureC)+'</strong></div>' :
+    '<p class="sub">'+(gpu?.status === 'disabled' ? 'GPU telemetry disabled' : 'GPU telemetry unavailable')+'</p>';
+  const processor = cpu ?
+    '<p class="device-name">'+escapeHtml(cpu.name)+'</p>'+
+    deviceMeter('CPU utilization',percent(cpu.utilization),cpu.utilization,100)+
+    '<div class="temperature"><span>ACPI thermal-zone temperature</span><strong>'+temperature(cpu.thermalZoneC)+'</strong></div>' :
+    '<p class="sub">Windows CPU telemetry unavailable</p>';
+  return '<div class="device-heading"><h2>Device monitor</h2><p class="sub">Live hardware readings</p></div>'+
+    '<div class="device-grid"><section><h3>GPU</h3>'+graphics+'</section><section><h3>CPU</h3>'+processor+'</section></div>';
 }
-async function refreshGpu() {
-  if (current() !== 'overview' || document.hidden || gpuRequestPending) return;
-  gpuRequestPending = true;
-  try { gpuReading = await api('/api/gpu'); }
-  catch { gpuReading = { status:'unavailable' }; }
-  finally { gpuRequestPending = false; }
-  const panel = document.querySelector('#gpu-monitor');
-  if (panel) panel.innerHTML = gpuPanel();
+async function refreshDevice() {
+  if (current() !== 'overview' || document.hidden || deviceRequestPending) return;
+  deviceRequestPending = true;
+  try { deviceReading = await api('/api/device'); }
+  catch { deviceReading = {}; }
+  finally { deviceRequestPending = false; }
+  const panel = document.querySelector('#device-monitor');
+  if (panel) panel.innerHTML = devicePanel();
 }
 function renderOverview() {
   const t=data.totals, count=t.ok+t.failed;
@@ -117,7 +126,7 @@ function renderOverview() {
     kpi('Success rate',count?(100*t.ok/count).toFixed(t.ok===count?0:1):'—',count?'%':'',num(t.failed)+' failed request'+(t.failed===1?'':'s'),'check','mint')+'</div>'+
     '<div class="mid"><article class="card chart-card"><div class="section-head"><div><h2>Response time</h2><p class="sub">End-to-end latency per completed request</p></div><span class="legend">Latency</span></div>'+plot(samples)+'<div class="chart-foot"><span>Latest <b>'+seconds(latest?.duration)+'</b></span><span>'+samples.length+' recent sample'+(samples.length===1?'':'s')+'</span></div></article>'+
     '<article class="card model-card"><div class="model-head"><h2>Model runtime</h2>'+icon('chip')+'</div><div><div class="model-name">Qwen3 <span>1.7B</span></div><p class="sub">LocalAI · llama.cpp</p></div><dl class="model-spec"><div><dt>Quantization</dt><dd>Q4_K_M</dd></div><div><dt>Context window</dt><dd>4,096 tokens</dd></div>'+offload+'</dl><div class="model-health '+(data.health.model?'':'off')+'">'+(data.health.model?'Model available':'Model offline')+'</div></article></div>'+
-    '<article class="card gpu-card" id="gpu-monitor" aria-label="GPU monitor">'+gpuPanel()+'</article>'+
+    '<article class="card device-card" id="device-monitor" aria-label="Device monitor">'+devicePanel()+'</article>'+
     '<article class="card log-card"><div class="section-head"><div><h2>Recent requests</h2><p class="sub">Latest messages across conversations</p></div><a class="text-link" href="#requests">View log</a></div>'+table(data.rows.slice(0,5))+'</article>';
 }
 function filteredRows(){
@@ -189,7 +198,7 @@ function route() {
   }else if(data){p==='requests'?renderLog():renderOverview();}
   else page.innerHTML='<p class="sub">Loading workspace…</p>';
   sync(routeVersion,true);
-  refreshGpu();
+  refreshDevice();
 }
 page.addEventListener('click',e=>{
   if(e.target.closest('[data-new]')){location.hash='chat/'+crypto.randomUUID();return;}
@@ -223,5 +232,5 @@ page.addEventListener('submit',async e=>{
 });
 window.addEventListener('hashchange',route);
 setInterval(async()=>{if(!document.hidden&&!inRequest){inRequest=true;try{await sync();}finally{inRequest=false;}}},4000);
-setInterval(refreshGpu,2000);
+setInterval(refreshDevice,2000);
 route();

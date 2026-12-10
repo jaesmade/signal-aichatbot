@@ -2,6 +2,7 @@ import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 
 const model = 'qwen3-1.7b';
@@ -130,17 +131,18 @@ async function readGpu() {
   gpuSampleRequest = (async () => {
     try {
       const { stdout } = await runCommand('nvidia-smi', [
-        '--id=0', '--query-gpu=name,utilization.gpu,memory.used,memory.total',
+        '--id=0', '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu',
         '--format=csv,noheader,nounits'
       ], { timeout: 1500, maxBuffer: 4096 });
-      const [name, utilization, memoryUsed, memoryTotal] = stdout.trim().split(/\s*,\s*/);
+      const [name, utilization, memoryUsed, memoryTotal, temperature] = stdout.trim().split(/\s*,\s*/);
       const reading = value => /^\d+$/.test(value) ? Number(value) : null;
       if (!name) throw Error('GPU name missing');
       gpuSample = {
         status: 'available', name, sampledAt: Date.now(),
         utilization: reading(utilization),
         memoryUsed: reading(memoryUsed),
-        memoryTotal: reading(memoryTotal)
+        memoryTotal: reading(memoryTotal),
+        temperatureC: reading(temperature)
       };
     } catch {
       gpuSample = { status: 'unavailable', sampledAt: Date.now() };
@@ -150,6 +152,17 @@ async function readGpu() {
     return gpuSample;
   })();
   return gpuSampleRequest;
+}
+
+async function readWindowsCpu() {
+  try {
+    const sample = JSON.parse(await readFile('data/windows-device.json', 'utf8'));
+    const age = Date.now() - sample.sampledAt;
+    if (!Number.isFinite(age) || age < 0 || age > 10000) return null;
+    return sample;
+  } catch {
+    return null;
+  }
 }
 
 function metrics(days) {
@@ -180,6 +193,10 @@ const server = http.createServer(async (req, res) => {
       return json(res, { ...metrics(days), health: await checkServices() });
     }
     if (req.method === 'GET' && path === '/api/gpu') return json(res, await readGpu());
+    if (req.method === 'GET' && path === '/api/device') {
+      const [gpu, cpu] = await Promise.all([readGpu(), readWindowsCpu()]);
+      return json(res, { gpu, cpu });
+    }
     if (req.method === 'GET' && path === '/api/chats') return json(res, sql('SELECT c.id,c.title,max(r.started) AS updated FROM chats c JOIN requests r ON r.chat_id=c.id GROUP BY c.id ORDER BY updated DESC LIMIT 100').all());
     if (req.method === 'GET' && path.startsWith('/api/chats/')) {
       const chatId = path.slice('/api/chats/'.length);
