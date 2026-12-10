@@ -1,0 +1,7 @@
+services:
+  localai:
+    gpus: all
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      NVIDIA_REQUIRE_CUDA: "cuda>=12.0"
+      LOCALAI_FORCE_META_BACKEND_CAPABILITY: nvidia-cuda-12

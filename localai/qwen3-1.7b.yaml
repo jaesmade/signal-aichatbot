@@ -1,0 +1,19 @@
+name: qwen3-1.7b
+backend: cuda12-llama-cpp
+parameters:
+  model: Qwen3-1.7B-Q4_K_M.gguf
+  temperature: 0.7
+  top_p: 0.8
+  top_k: 20
+threads: 4
+context_size: 4096
+gpu_layers: 29
+template:
+  use_tokenizer_template: true
+options:
+  - use_jinja:true
+function:
+  disable_no_action: true
+  automatic_tool_parsing_fallback: true
+  grammar:
+    disable: true

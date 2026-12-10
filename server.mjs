@@ -104,9 +104,19 @@ async function checkServices() {
   if (healthCache && Date.now() - healthCache.at < 5000) return healthCache;
   const checks = await Promise.allSettled([
     fetch(n8n + '/healthz', { signal: AbortSignal.timeout(2200) }).then(r => r.ok),
-    fetch(localAI + '/v1/models', { signal: AbortSignal.timeout(2200) }).then(async r => r.ok && (await r.json()).data.some(m => m.id === model))
+    fetch(localAI + '/v1/models', { signal: AbortSignal.timeout(2200) }).then(async r => r.ok && (await r.json()).data.some(m => m.id === model)),
+    fetch(localAI + '/system', { signal: AbortSignal.timeout(2200) }).then(async r => {
+      if (!r.ok) return null;
+      const runtime = (await r.json()).loaded_models?.find(m => m.id === model);
+      const fit = runtime?.memory_fit;
+      if (!fit || !Number.isInteger(fit.gpu_layers) || !Number.isInteger(fit.total_layers)) return null;
+      return { gpuLayers: fit.gpu_layers, totalLayers: fit.total_layers };
+    })
   ]);
-  healthCache = { at: Date.now(), n8n: checks[0].value === true, model: checks[1].value === true };
+  healthCache = {
+    at: Date.now(), n8n: checks[0].value === true,
+    model: checks[1].value === true, runtime: checks[2].value ?? null
+  };
   return healthCache;
 }
 
