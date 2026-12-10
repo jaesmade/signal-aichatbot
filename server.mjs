@@ -1,6 +1,8 @@
 import http from 'node:http';
+import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync } from 'node:fs';
+import { promisify } from 'node:util';
 
 const model = 'qwen3-1.7b';
 const localAI = 'http://localai:8080';
@@ -26,6 +28,7 @@ const assets = new Map([
 ]);
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const uuid = (id) => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
+const runCommand = promisify(execFile);
 const listFields = 'id,chat_id,started,status,duration,input_tokens,output_tokens';
 const resultById = sql('SELECT * FROM requests WHERE id=?');
 let generating = false;
@@ -107,6 +110,38 @@ async function checkServices() {
   return healthCache;
 }
 
+let gpuSample;
+let gpuSampleRequest;
+async function readGpu() {
+  if (process.env.GPU_TELEMETRY !== '1') return { status: 'disabled' };
+  if (gpuSample && Date.now() - gpuSample.sampledAt < 1500) return gpuSample;
+  if (gpuSampleRequest) return gpuSampleRequest;
+
+  gpuSampleRequest = (async () => {
+    try {
+      const { stdout } = await runCommand('nvidia-smi', [
+        '--id=0', '--query-gpu=name,utilization.gpu,memory.used,memory.total',
+        '--format=csv,noheader,nounits'
+      ], { timeout: 1500, maxBuffer: 4096 });
+      const [name, utilization, memoryUsed, memoryTotal] = stdout.trim().split(/\s*,\s*/);
+      const reading = value => /^\d+$/.test(value) ? Number(value) : null;
+      if (!name) throw Error('GPU name missing');
+      gpuSample = {
+        status: 'available', name, sampledAt: Date.now(),
+        utilization: reading(utilization),
+        memoryUsed: reading(memoryUsed),
+        memoryTotal: reading(memoryTotal)
+      };
+    } catch {
+      gpuSample = { status: 'unavailable', sampledAt: Date.now() };
+    } finally {
+      gpuSampleRequest = undefined;
+    }
+    return gpuSample;
+  })();
+  return gpuSampleRequest;
+}
+
 function metrics(days) {
   const since = Date.now() - days * 86400000;
   const totals = sql("SELECT count(*) AS total, count(CASE WHEN status='ok' THEN 1 END) AS ok, count(CASE WHEN status='failed' THEN 1 END) AS failed, avg(CASE WHEN status='ok' THEN duration END) AS average, sum(output_tokens) AS tokens FROM requests WHERE started>=?").get(since);
@@ -134,6 +169,7 @@ const server = http.createServer(async (req, res) => {
       if (![1,7,30].includes(days)) throw fail(400, 'Invalid reporting period.');
       return json(res, { ...metrics(days), health: await checkServices() });
     }
+    if (req.method === 'GET' && path === '/api/gpu') return json(res, await readGpu());
     if (req.method === 'GET' && path === '/api/chats') return json(res, sql('SELECT c.id,c.title,max(r.started) AS updated FROM chats c JOIN requests r ON r.chat_id=c.id GROUP BY c.id ORDER BY updated DESC LIMIT 100').all());
     if (req.method === 'GET' && path.startsWith('/api/chats/')) {
       const chatId = path.slice('/api/chats/'.length);

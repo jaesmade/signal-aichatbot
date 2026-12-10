@@ -1,0 +1,6 @@
+services:
+  console:
+    gpus: all
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: utility
+      GPU_TELEMETRY: "1"
