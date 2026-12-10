@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8fb"><title>Signal · Local AI console</title>
+  <link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview" aria-label="Signal dashboard"><img src="/mark.svg" alt=""><span>Signal</span></a>
+    <div class="nav-label">Workspace</div>
+    <nav aria-label="Main navigation">
+      <a href="#overview" data-nav="overview" aria-label="Overview"><i data-icon="grid"></i><span>Overview</span></a>
+      <a href="#chat" data-nav="chat" aria-label="Chat"><i data-icon="chat"></i><span>Chat</span></a>
+      <a href="#requests" data-nav="requests" aria-label="Request log"><i data-icon="list"></i><span>Request log</span></a>
+    </nav>
+    <div class="side-foot"><span class="machine"><i data-icon="desktop"></i></span><div><strong>Local workspace</strong><small>Docker environment</small></div></div>
+  </aside>
+  <main>
+    <header class="top"><div class="crumb"><i data-icon="panel"></i><span>Workspace</span><b>/</b><strong id="crumb">Overview</strong></div><span class="pill neutral" id="system" role="status">Checking services</span></header>
+    <div class="page" id="page"></div>
+  </main>
+  <div class="toast" id="notice" role="status" hidden></div>
+</body></html>

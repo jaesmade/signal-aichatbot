@@ -1,0 +1,20 @@
+name: signal-console
+services:
+  console:
+    image: node:24.22.2-bookworm-slim
+    init: true
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3080:3080"
+    volumes:
+      - ./server.mjs:/app/server.mjs:ro
+      - ./public:/app/public:ro
+      - ./data:/app/data
+    networks:
+      - n8n
+networks:
+  n8n:
+    external: true
+    name: n8n_default

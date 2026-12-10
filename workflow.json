@@ -1,0 +1,33 @@
+{
+  "id": "SignalQwenChat01",
+  "name": "Signal · Local Qwen chat",
+  "active": false,
+  "settings": { "executionOrder": "v1", "saveDataSuccessExecution": "none", "saveDataErrorExecution": "none" },
+  "nodes": [
+    {
+      "id": "af0917b9-f6d8-4bcf-8b59-e93a10874023",
+      "name": "Chat request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "07c89b81-e675-4b9c-a90e-660c92ded42d",
+      "parameters": { "httpMethod": "POST", "path": "signal-local-qwen-chat-v1", "responseMode": "lastNode", "options": {} }
+    },
+    {
+      "id": "dd8ebd4e-3629-42f3-b7ce-a783c40cae12",
+      "name": "Ask Qwen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "http://localai:8080/v1/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: 'qwen3-1.7b', messages: $json.body.messages, stream: false, max_tokens: 384 } }}",
+        "options": { "timeout": 240000 }
+      }
+    }
+  ],
+  "connections": { "Chat request": { "main": [[{ "node": "Ask Qwen", "type": "main", "index": 0 }]] } }
+}
