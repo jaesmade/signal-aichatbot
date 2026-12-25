@@ -55,8 +55,10 @@ export function serviceWarnings(health) {
   if (health?.n8n === false) {
     warnings.push({ id: 'n8n-offline', title: 'n8n is offline', detail: 'New messages cannot reach the chat workflow.', level: 'error' });
   }
-  if (health?.model === false) {
-    warnings.push({ id: 'model-offline', title: 'Qwen is unavailable', detail: 'LocalAI did not report the chat model.', level: 'error' });
+  if (health?.localAI === false) {
+    warnings.push({ id: 'localai-offline', title: 'LocalAI is unavailable', detail: 'The console could not load the list of local models.', level: 'error' });
+  } else if (health?.model === false) {
+    warnings.push({ id: 'model-offline', title: 'No local models found', detail: 'Install a chat model in LocalAI to get started.', level: 'error' });
   }
   return warnings;
 }

@@ -1,4 +1,7 @@
-import { createWarningMonitor, serviceWarnings } from './warnings.mjs';
+import { serviceWarnings } from './warnings.mjs';
+import { MAX_PROMPT_BYTES, remainingPromptBytes, selectContextTurns } from './chat-context.mjs';
+
+const PROMPT_WARNING_BYTES = 280;
 
 const paths = {
   grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -33,11 +36,19 @@ const ranges = {1:'Last 24 hours',7:'Last 7 days',30:'Last 30 days'};
 const current = () => location.hash.slice(1).split('/')[0] || 'overview';
 const getChat = () => location.hash.split('/')[1] || '';
 let days = 1, data, routeVersion = 0, pending = null, inRequest = false, filter = '', viewStatus='all', noticeTimer;
+let logCursors = [null], nextLogCursor = null, logTimer, logController;
 let chatId='', lastMessageSignature='', availableChats=[], activeChatRows=[];
 let deviceReading, deviceRequestPending = false;
-const detectDeviceWarnings = createWarningMonitor();
-let deviceWarnings = [];
+let modelPreference = '';
+try { modelPreference = localStorage.getItem('signal-model') ?? ''; } catch {}
 const drafts = new Map();
+function selectedModel() {
+  return data?.health.models.find(model => model.id === (modelPreference || data.model));
+}
+function rememberModel(id) {
+  modelPreference = id;
+  try { localStorage.setItem('signal-model', id); } catch {}
+}
 async function api(path, options) {
   const r=await fetch(path,options);
   const result=await r.json();
@@ -80,8 +91,26 @@ function plot(samples) {
   return '<div class="plot">'+svg+'</svg>'+(!samples.length?'<div class="empty">Your first reply will appear here.</div>':'')+'</div>';
 }
 function table(rows) {
-  const records=rows.map(r=>'<tr data-chat="'+r.chat_id+'"><td><a class="req-prompt" href="#chat/'+r.chat_id+'"><i>'+icon('chat')+'</i><span>'+escapeHtml(r.prompt)+'</span></a></td><td><span class="tag '+category[r.status]+'">'+niceStatus[r.status]+'</span></td><td class="num">'+seconds(r.duration)+'</td><td class="num">'+num(r.output_tokens)+'</td><td>'+escapeHtml(stamp(r.started))+'</td></tr>').join('');
-  return '<div class="table-scroll"><table class="requests"><thead><tr><th>Message</th><th>Status</th><th>Response time</th><th>Output tokens</th><th>Started</th></tr></thead><tbody>'+ (records || '<tr><td colspan="5" class="empty-row">No matching requests.</td></tr>')+'</tbody></table></div>';
+  const records = rows.map(r => {
+    const peak = r.hardware?.peakVramMiB;
+    let warnings = '—';
+    if (r.hardware) {
+      warnings = r.hardware.warnings.length
+        ? '<ul class="request-warnings">'+r.hardware.warnings.map(warning => '<li>'+escapeHtml(warning.title)+'</li>').join('')+'</ul>'
+        : 'None observed';
+    }
+    return `<tr data-chat="${r.chat_id}">
+      <td><a class="req-prompt" href="#chat/${r.chat_id}"><i>${icon('chat')}</i><span>${escapeHtml(r.prompt)}</span></a></td>
+      <td class="request-model" title="${escapeHtml(r.model)}">${escapeHtml(r.model)}</td>
+      <td><span class="tag ${category[r.status]}">${niceStatus[r.status]}</span></td>
+      <td class="num">${seconds(r.duration)}</td>
+      <td class="num">${num(r.output_tokens)}</td>
+      <td class="num">${peak == null ? '—' : num(peak)+' MiB'}</td>
+      <td>${warnings}</td>
+      <td>${escapeHtml(stamp(r.started))}</td>
+    </tr>`;
+  }).join('');
+  return '<div class="table-scroll"><table class="requests"><thead><tr><th>Message</th><th>Model</th><th>Status</th><th>Response time</th><th>Output tokens</th><th>Peak VRAM</th><th>Hardware warnings</th><th>Started</th></tr></thead><tbody>'+ (records || '<tr><td colspan="8" class="empty-row">No matching requests.</td></tr>')+'</tbody></table></div>';
 }
 function deviceMeter(label, value, amount, capacity) {
   const meter = amount == null || !capacity ? '<div class="meter-placeholder"></div>' :
@@ -114,7 +143,6 @@ async function refreshDevice() {
   try { deviceReading = await api('/api/device'); }
   catch { deviceReading = {}; }
   finally { deviceRequestPending = false; }
-  deviceWarnings = detectDeviceWarnings(deviceReading);
   const panel = document.querySelector('#device-monitor');
   if (panel) panel.innerHTML = devicePanel();
   updateWarningPanel();
@@ -122,7 +150,7 @@ async function refreshDevice() {
 function updateWarningPanel() {
   const panel = document.querySelector('#dashboard-warnings');
   if (!panel) return;
-  const warnings = [...serviceWarnings(data?.health), ...deviceWarnings];
+  const warnings = [...serviceWarnings(data?.health), ...(deviceReading?.warnings ?? [])];
   const summary = warnings.map(warning => warning.title).join('. ') || 'No active warnings';
   const announcement = panel.querySelector('.sr');
   if (announcement.textContent !== summary) announcement.textContent = summary;
@@ -138,35 +166,141 @@ function renderOverview() {
   const t=data.totals, count=t.ok+t.failed;
   const samples=data.samples;
   const latest=samples.at(-1);
-  const runtime=data.health.runtime;
-  const offload=runtime ? '<div><dt>GPU layers</dt><dd>'+num(runtime.gpuLayers)+' / '+num(runtime.totalLayers)+'</dd></div>' : '';
+  const model=selectedModel();
+  const runtime=model?.runtime;
+  const modelCount=data.health.models.length;
+  const modelStatus=data.health.localAI ? `${num(modelCount)} ${modelCount===1?'model':'models'} available` : 'LocalAI offline';
+  const offload=runtime ? '<dl class="model-spec"><div><dt>GPU layers</dt><dd>'+num(runtime.gpuLayers)+' / '+num(runtime.totalLayers)+'</dd></div></dl>' : '';
   const heading=intro('Dashboard','Live performance for your local AI workspace.',rangeControl()+newChatButton());
   page.innerHTML=heading+
     '<section id="dashboard-warnings" class="card warning-card" aria-labelledby="warnings-title"><h2 id="warnings-title">Warnings</h2><div class="sr" role="status" aria-atomic="true"></div><ul class="warning-list"></ul></section>'+
     '<div class="kpis">'+
     kpi('Avg. response time',t.average==null?'—':(t.average/1000).toFixed(1),t.average==null?'':'s','Completed replies','clock','lilac')+
     kpi('Total requests',num(t.total),'','Messages sent','pulse','blue')+
-    kpi('Output tokens',num(t.total===0?0:t.tokens),'','Generated by Qwen','layers','amber')+
+    kpi('Output tokens',num(t.total===0?0:t.tokens),'','Generated across models','layers','amber')+
     kpi('Success rate',count?(100*t.ok/count).toFixed(t.ok===count?0:1):'—',count?'%':'',num(t.failed)+' failed request'+(t.failed===1?'':'s'),'check','mint')+'</div>'+
     '<div class="mid"><article class="card chart-card"><div class="section-head"><div><h2>Response time</h2><p class="sub">End-to-end latency per completed request</p></div><span class="legend">Latency</span></div>'+plot(samples)+'<div class="chart-foot"><span>Latest <b>'+seconds(latest?.duration)+'</b></span><span>'+samples.length+' recent sample'+(samples.length===1?'':'s')+'</span></div></article>'+
-    '<article class="card model-card"><div class="model-head"><h2>Model runtime</h2>'+icon('chip')+'</div><div><div class="model-name">Qwen3 <span>1.7B</span></div><p class="sub">LocalAI · llama.cpp</p></div><dl class="model-spec"><div><dt>Quantization</dt><dd>Q4_K_M</dd></div><div><dt>Context window</dt><dd>4,096 tokens</dd></div>'+offload+'</dl><div class="model-health '+(data.health.model?'':'off')+'">'+(data.health.model?'Model available':'Model offline')+'</div></article></div>'+
+    '<article class="card model-card"><div class="model-head"><h2>Model runtime</h2>'+icon('chip')+'</div><div><div class="model-name">'+escapeHtml(model?.id || 'No model selected')+'</div><p class="sub">LocalAI</p></div>'+offload+'<div class="model-health '+(modelCount?'':'off')+'">'+modelStatus+'</div></article></div>'+
     '<article class="card device-card" id="device-monitor" aria-label="Device monitor">'+devicePanel()+'</article>'+
     '<article class="card log-card"><div class="section-head"><div><h2>Recent requests</h2><p class="sub">Latest messages across conversations</p></div><a class="text-link" href="#requests">View log</a></div>'+table(data.rows.slice(0,5))+'</article>';
   updateWarningPanel();
 }
-function filteredRows(){
-  return data.rows.filter(r=>(viewStatus==='all'||r.status===viewStatus)&&r.prompt.toLowerCase().includes(filter.toLowerCase()));
-}
 function renderLog() {
   page.innerHTML=intro('Request log','Inspect message timings, token counts, and outcomes.',rangeControl()+newChatButton())+
-    '<article class="card log-card"><div class="section-head"><div><h2>Requests</h2><p class="sub">Latest 100 in the selected period</p></div><div class="actions"><input id="query" class="query" aria-label="Search messages" placeholder="Search messages" value="'+escapeHtml(filter)+'"><select id="status-filter" class="query" aria-label="Filter by status"><option value="all">All statuses</option><option value="ok">Success</option><option value="failed">Failed</option><option value="running">Running</option></select></div></div><div id="rows">'+table(filteredRows())+'</div></article>';
+    '<article class="card log-card"><div class="section-head"><h2>Requests</h2><div class="actions"><input id="query" class="query" aria-label="Search messages" placeholder="Search messages" value="'+escapeHtml(filter)+'"><select id="status-filter" class="query" aria-label="Filter by status"><option value="all">All statuses</option><option value="ok">Success</option><option value="failed">Failed</option><option value="running">Running</option></select></div></div><div id="rows"></div>'+
+    '<nav class="log-pagination" aria-label="Request pages"><span id="log-page" class="sub" role="status"></span><button id="log-prev" class="btn">Previous</button><button id="log-next" class="btn">Next</button></nav></article>';
   document.querySelector('#status-filter').value=viewStatus;
+  resetLog();
+}
+function resetLog(delay = 0) {
+  logCursors = [null];
+  showLogPage(delay);
+}
+function showLogPage(delay = 0) {
+  clearTimeout(logTimer);
+  logController?.abort();
+  nextLogCursor = null;
+  document.querySelector('#rows').replaceChildren();
+  document.querySelector('#log-page').textContent = 'Loading requests…';
+  document.querySelector('#log-prev').disabled = logCursors.length === 1;
+  document.querySelector('#log-next').disabled = true;
+  logTimer = setTimeout(loadLogPage, delay);
+}
+async function loadLogPage() {
+  logTimer = null;
+  const controller = new AbortController();
+  logController = controller;
+  const params = new URLSearchParams({ days, q: filter, status: viewStatus });
+  const cursor = logCursors.at(-1);
+  if (cursor) params.set('before', cursor);
+  try {
+    const result = await api('/api/requests?' + params, { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    document.querySelector('#rows').innerHTML = table(result.rows);
+    document.querySelector('#log-page').textContent = 'Page ' + logCursors.length;
+    nextLogCursor = result.nextCursor;
+    document.querySelector('#log-next').disabled = !nextLogCursor;
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    document.querySelector('#log-page').textContent = 'Could not load requests. ' + error.message;
+    document.querySelector('#rows').replaceChildren();
+    document.querySelector('#log-next').disabled = true;
+    nextLogCursor = null;
+  } finally {
+    if (logController === controller) logController = null;
+  }
 }
 function chatFrame() {
-  page.innerHTML=intro('Chat','Talk to Qwen on your own machine.',newChatButton())+
-    '<div class="card chat-layout"><aside class="hist" aria-label="Conversation history"><h2>Conversations</h2><div id="chats"></div></aside><section class="conversation"><div class="chat-header"><i class="ico-tile lilac">'+icon('chip')+'</i>Qwen3 1.7B</div><div id="messages" class="messages" role="log" aria-label="Messages" aria-live="polite"></div><form class="composer" id="composer"><textarea rows="1" aria-label="Message" placeholder="Message Qwen…"></textarea><button class="btn primary" type="submit" aria-label="Send message">'+icon('send')+'</button></form></section></div>';
+  page.innerHTML=intro('Chat','Talk to a model running on your device.',newChatButton())+
+    `<div class="card chat-layout">
+      <aside class="hist" aria-label="Conversation history"><h2>Conversations</h2><div id="chats"></div></aside>
+      <section class="conversation">
+        <div class="chat-header">
+          <i class="ico-tile lilac">${icon('chip')}</i>
+          <label class="model-picker">Model <select id="chat-model" aria-describedby="model-status" disabled></select></label>
+          <p id="model-status" class="sub" role="status"></p>
+        </div>
+        <div id="messages" class="messages" role="log" aria-label="Messages" aria-live="polite"></div>
+        <form class="composer" id="composer">
+          <textarea rows="1" aria-label="Message" aria-describedby="prompt-limit context-status" placeholder="Write a message…"></textarea>
+          <button class="btn primary" type="submit" aria-label="Send message">${icon('send')}</button>
+          <p class="composer-feedback" id="prompt-limit" role="status"></p>
+          <p class="composer-feedback" id="context-status" role="status"></p>
+        </form>
+      </section>
+    </div>`;
   document.querySelector('textarea').value=drafts.get(chatId)||'';
+  updateModelPicker();
+  updateComposer();
   lastMessageSignature='';
+}
+function updateModelPicker() {
+  const select = document.querySelector('#chat-model');
+  if (!select) return;
+  const models = data?.health.models ?? [];
+  const model = selectedModel();
+  const ids = models.map(({ id }) => id);
+  if (!model) ids.unshift('');
+  if (select.options.length !== ids.length || ids.some((id, index) => select.options[index].value !== id)) {
+    select.replaceChildren(...ids.map(id => {
+      const option = new Option(id || 'Choose a model', id);
+      option.disabled = !id;
+      return option;
+    }));
+  }
+  const value = model?.id ?? '';
+  if (select.value !== value) select.value = value;
+  select.disabled = models.length === 0;
+
+  let message = '';
+  if (!data) message = 'Checking for local models…';
+  else if (!data.health.localAI) message = 'LocalAI is unavailable.';
+  else if (!models.length) message = 'Install a chat model in LocalAI to get started.';
+  else if (!model) message = `${modelPreference} is unavailable. Choose another model.`;
+  const status = document.querySelector('#model-status');
+  if (status.textContent !== message) status.textContent = message;
+}
+function updateComposer() {
+  const form = document.querySelector('#composer');
+  if (!form) return;
+  const input = form.querySelector('textarea');
+  const remaining = remainingPromptBytes(input.value);
+  const overLimit = remaining < 0;
+  const limit = num(MAX_PROMPT_BYTES);
+  let count = '';
+  if (overLimit) count = `${num(-remaining)} UTF-8 ${remaining === -1 ? 'byte' : 'bytes'} over the ${limit}-byte limit.`;
+  else if (remaining <= PROMPT_WARNING_BYTES) count = `${num(remaining)} UTF-8 ${remaining === 1 ? 'byte' : 'bytes'} left (${limit} max).`;
+
+  const history = activeChatRows.filter(row => row.status === 'ok').reverse();
+  const omitted = overLimit ? 0 : history.length - selectContextTurns(history, input.value).length;
+  const context = omitted ? `The next reply will skip ${num(omitted)} earlier ${omitted === 1 ? 'turn' : 'turns'}. Your chat history stays visible.` : '';
+  const promptLimit = form.querySelector('#prompt-limit');
+  const contextStatus = form.querySelector('#context-status');
+  if (promptLimit.textContent !== count) promptLimit.textContent = count;
+  if (contextStatus.textContent !== context) contextStatus.textContent = context;
+
+  input.setAttribute('aria-invalid', String(overLimit));
+  form.querySelector('button').disabled = !selectedModel() || overLimit || Boolean(pending) || activeChatRows.some(row => row.status === 'running');
 }
 function renderHistory() {
   const el=document.querySelector('#chats'); if(!el)return;
@@ -180,8 +314,12 @@ function showMessages(rows) {
   lastMessageSignature=sig;
   el.innerHTML=rows.map(r=>{
     const answer=r.status==='ok'?escapeHtml(r.reply):r.status==='running'?'Generating a reply…':escapeHtml(r.error);
-    return '<div class="bubble user">'+escapeHtml(r.prompt)+'</div><div class="bubble reply '+(r.status==='failed'?'error':'')+'">'+answer+(r.status==='ok'?'<small>Qwen3 · '+seconds(r.duration)+' · '+num(r.output_tokens)+' output tokens</small>':'')+'</div>';
-  }).join('')||'<div class="chat-empty"><img src="/mark.svg" alt=""><h2>Start a conversation</h2><p class="sub">Send a message to your local Qwen model.</p></div>';
+    let footer='<small>'+escapeHtml(r.model);
+    if(r.status==='ok') footer+=' · '+seconds(r.duration)+(r.output_tokens == null ? '' : ' · '+num(r.output_tokens)+' output tokens');
+    footer+='</small>';
+    if(r.status==='failed') footer+='<button type="button" class="btn" data-retry="'+escapeHtml(r.id)+'">Edit and retry</button>';
+    return '<div class="bubble user">'+escapeHtml(r.prompt)+'</div><div class="bubble reply '+(r.status==='failed'?'error':'')+'">'+answer+footer+'</div>';
+  }).join('')||'<div class="chat-empty"><img src="/mark.svg" alt=""><h2>Start a conversation</h2></div>';
   if(stick)el.scrollTop=el.scrollHeight;
 }
 async function refreshChat(version) {
@@ -192,26 +330,34 @@ async function refreshChat(version) {
   activeChatRows=rows;
   const waiting=pending?.chatId===id && !rows.some(r=>r.id===pending.row.id);
   showMessages(waiting?[...rows,pending.row]:rows);
-  const btn=document.querySelector('#composer button');
-  if(btn)btn.disabled=pending||rows.some(r=>r.status==='running');
+  updateComposer();
 }
 async function sync(version=routeVersion,force=false) {
   const selectedDays=days;
   try {
     const result=await api('/api/overview?days='+selectedDays);
     if(version!==routeVersion||selectedDays!==days)return;
-    const snapshot=report=>JSON.stringify([report.totals,report.rows,report.health.model,report.health.n8n,report.health.runtime]);
-    const changed=force||!data||snapshot(data)!==snapshot(result);
+    const snapshot=report=>JSON.stringify([report.totals,report.rows,report.model,report.health.models,report.health.localAI,report.health.n8n]);
+    const changed=!data||snapshot(data)!==snapshot(result);
     data=result;
     const up=result.health.model&&result.health.n8n;
-    health(up,up?'System online':!result.health.n8n?'n8n offline':'Model offline');
-    if(current()==='chat')await refreshChat(version);
-    else if(changed&&current()==='requests'&&(!page.contains(document.activeElement)||force))renderLog();
-    else if(changed&&current()!=='requests')renderOverview();
-    else if(current()==='requests'&&document.querySelector('#rows'))document.querySelector('#rows').innerHTML=table(filteredRows());
+    health(up,up?'System online':!result.health.n8n?'n8n offline':!result.health.localAI?'LocalAI offline':'No models available');
+    if(current()==='chat') {
+      updateModelPicker();
+      updateComposer();
+      await refreshChat(version);
+    }
+    else if(current()==='requests') {
+      if(!logTimer && (changed || (!logController && !document.querySelector('#rows table')))) {
+        logController?.abort();
+        loadLogPage();
+      }
+    } else if(force||changed)renderOverview();
   }catch(err){if(version===routeVersion){health(false,'Console offline');if(force)notify(err.message);}}
 }
 function route() {
+  clearTimeout(logTimer);
+  logController?.abort();
   routeVersion++;const p=current();
   if(!Object.hasOwn(names,p)){location.replace('#overview');return;}
   document.querySelector('#crumb').textContent=names[p];document.title=names[p]+' · Signal';
@@ -220,23 +366,55 @@ function route() {
     const next=getChat();
     if(!/^[0-9a-f-]{36}$/i.test(next)){location.replace('#chat/'+(chatId||crypto.randomUUID()));return;}
     chatId=next;activeChatRows=[];chatFrame();showMessages([]);renderHistory();
-  }else if(data){p==='requests'?renderLog():renderOverview();}
+  }else if(p==='requests')renderLog();
+  else if(data)renderOverview();
   else page.innerHTML='<p class="sub">Loading workspace…</p>';
   sync(routeVersion,true);
   refreshDevice();
 }
 page.addEventListener('click',e=>{
   if(e.target.closest('[data-new]')){location.hash='chat/'+crypto.randomUUID();return;}
+  if(e.target.id==='log-next' && nextLogCursor){logCursors.push(nextLogCursor);showLogPage();return;}
+  if(e.target.id==='log-prev' && logCursors.length>1){logCursors.pop();showLogPage();return;}
+  const retry=e.target.closest('[data-retry]');
+  if(retry){
+    const failed=activeChatRows.find(r=>r.id===retry.dataset.retry && r.status==='failed');
+    if(!failed)return;
+    const input=document.querySelector('#composer textarea');
+    input.value=failed.prompt;
+    drafts.set(chatId,input.value);
+    rememberModel(failed.model);
+    updateModelPicker();
+    updateComposer();
+    input.focus();
+    input.setSelectionRange(input.value.length,input.value.length);
+    return;
+  }
   const row=e.target.closest('[data-chat]');
   if(row&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){e.preventDefault();location.hash='chat/'+row.dataset.chat;}
 });
 page.addEventListener('change',e=>{
-  if(e.target.id==='range'){days=Number(e.target.value);sync(routeVersion,true);}
-  if(e.target.id==='status-filter'){viewStatus=e.target.value;document.querySelector('#rows').innerHTML=table(filteredRows());}
+  if(e.target.id==='range'){
+    days=Number(e.target.value);
+    if(current()==='requests'){
+      e.target.parentElement.querySelector('span').textContent=ranges[days];
+      resetLog();
+    }
+    sync(routeVersion,true);
+  }
+  if(e.target.id==='status-filter'){viewStatus=e.target.value;resetLog();}
+  if(e.target.id==='chat-model'){
+    rememberModel(e.target.value);
+    updateModelPicker();
+    updateComposer();
+  }
 });
 page.addEventListener('input',e=>{
-  if(e.target.matches('textarea'))drafts.set(chatId,e.target.value);
-  if(e.target.id==='query'){filter=e.target.value;document.querySelector('#rows').innerHTML=table(filteredRows());}
+  if(e.target.matches('textarea')){
+    drafts.set(chatId,e.target.value);
+    updateComposer();
+  }
+  if(e.target.id==='query'){filter=e.target.value;resetLog(200);}
 });
 page.addEventListener('keydown',e=>{
   if(e.target.matches('textarea')&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();e.target.form.requestSubmit();}
@@ -244,16 +422,31 @@ page.addEventListener('keydown',e=>{
 page.addEventListener('submit',async e=>{
   if(e.target.id!=='composer')return;e.preventDefault();
   const input=e.target.querySelector('textarea');const prompt=input.value.trim();
-  if(!prompt||pending||e.target.querySelector('button').disabled)return;
+  const model=selectedModel()?.id;
+  updateComposer();
+  if(!prompt||!model||e.target.querySelector('button').disabled)return;
   const id=crypto.randomUUID(), dest=chatId;
-  const optimistic={id,prompt,status:'running'};
-  pending={chatId:dest,row:optimistic};drafts.delete(dest);input.value='';e.target.querySelector('button').disabled=true;
+  const optimistic={id,prompt,model,status:'running'};
+  pending={chatId:dest,row:optimistic};drafts.delete(dest);input.value='';
+  updateComposer();
   showMessages([...activeChatRows,optimistic]);document.querySelector('#messages').scrollTop=document.querySelector('#messages').scrollHeight;
   try{
-    const row=await api('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,chatId:dest,prompt})});
+    const row=await api('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,chatId:dest,prompt,model})});
     if(row.status==='failed')notify(row.error);
-  }catch(err){drafts.set(dest,prompt);if(chatId===dest&&document.querySelector('textarea'))document.querySelector('textarea').value=prompt;notify(err.message);}
-  finally{pending=null;await sync(routeVersion,true);}
+  }catch(err){
+    if(!drafts.has(dest)){
+      drafts.set(dest,prompt);
+      const composer=document.querySelector('#composer textarea');
+      if(chatId===dest && composer)composer.value=prompt;
+    }
+    notify(err.message);
+  }
+  finally{
+    await sync(routeVersion,true);
+    pending=null;
+    showMessages(activeChatRows);
+    updateComposer();
+  }
 });
 window.addEventListener('hashchange',route);
 setInterval(async()=>{if(!document.hidden&&!inRequest){inRequest=true;try{await sync();}finally{inRequest=false;}}},4000);

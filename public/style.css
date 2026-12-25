@@ -22,6 +22,9 @@ main{margin-left:212px}.top{height:65px;border-bottom:1px solid var(--line);back
   .ico-tile{flex-shrink:0}
   .sidebar nav a{white-space:nowrap}
 }
+.log-pagination { display:flex; align-items:center; gap:8px; padding:12px 16px; border-top:1px solid var(--line) }
+.log-pagination .sub { margin-right:auto }
+.log-pagination button:disabled { cursor:default }
 
 .device-card {
   margin-bottom:18px;
@@ -82,7 +85,33 @@ main{margin-left:212px}.top{height:65px;border-bottom:1px solid var(--line);back
 .warning-item i,.warning-clear i { flex-shrink:0 }
 .warning-item .icon,.warning-clear .icon { width:16px; height:16px }
 .warning-clear { color:var(--green) }
+.request-warnings { margin:0; padding-left:16px; color:#744b17; white-space:normal }
 @media(max-width:640px) {
   .warning-card { grid-template-columns:1fr; gap:8px; padding:11px 12px }
   .warning-card h2 { margin-top:0 }
 }
+.reply.error .btn { margin-top:6px; color:var(--purple) }
+.composer { flex-wrap:wrap; row-gap:0 }
+.composer-feedback { flex:0 0 100%; padding:0 5px; font-size:12px; line-height:1.4; color:var(--muted) }
+.composer-feedback:not(:empty) { margin-top:4px }
+#prompt-limit { font-variant-numeric:tabular-nums }
+.composer textarea[aria-invalid="true"] ~ #prompt-limit { color:#a33b47 }
+.composer textarea[aria-invalid="true"] ~ button:disabled { cursor:not-allowed }
+
+.model-name, #model-status { overflow-wrap:anywhere }
+.request-model { max-width:180px; overflow:hidden; text-overflow:ellipsis }
+.chat-header { display:grid; grid-template-columns:auto minmax(0, 1fr) }
+.model-picker { display:flex; align-items:center; gap:8px; min-width:0 }
+.model-picker select {
+  min-width:0;
+  max-width:min(340px, 100%);
+  padding:6px 9px;
+  border:1px solid var(--line);
+  border-radius:7px;
+  background:white;
+  color:inherit;
+  text-overflow:ellipsis;
+}
+.model-picker select:disabled { color:var(--muted); cursor:default }
+#model-status { grid-column:2; font-size:12px; font-weight:400 }
+#model-status:empty { display:none }

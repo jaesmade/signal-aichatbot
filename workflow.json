@@ -1,6 +1,6 @@
 {
   "id": "SignalQwenChat01",
-  "name": "Signal · Local Qwen chat",
+  "name": "Signal · Local model chat",
   "active": false,
   "settings": { "executionOrder": "v1", "saveDataSuccessExecution": "none", "saveDataErrorExecution": "none" },
   "nodes": [
@@ -15,7 +15,7 @@
     },
     {
       "id": "dd8ebd4e-3629-42f3-b7ce-a783c40cae12",
-      "name": "Ask Qwen",
+      "name": "Ask local model",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [260, 0],
@@ -24,10 +24,10 @@
         "url": "http://localai:8080/v1/chat/completions",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { model: 'qwen3-1.7b', messages: $json.body.messages, stream: false, max_tokens: 384 } }}",
+        "jsonBody": "={{ { model: $json.body.model, messages: $json.body.messages, stream: false, max_tokens: 384 } }}",
         "options": { "timeout": 240000 }
       }
     }
   ],
-  "connections": { "Chat request": { "main": [[{ "node": "Ask Qwen", "type": "main", "index": 0 }]] } }
+  "connections": { "Chat request": { "main": [[{ "node": "Ask local model", "type": "main", "index": 0 }]] } }
 }
